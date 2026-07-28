@@ -1,0 +1,18 @@
+{
+  "0": "AppState",
+  "1": "View",
+  "2": "SummaryProvider",
+  "3": "NoteTakerError",
+  "4": "TranscriptSegment",
+  "5": "TranscriptionEngine",
+  "6": "MicRecorder",
+  "7": "HotKeyCenter",
+  "8": "SystemAudioRecorder",
+  "9": "NoteTaker",
+  "10": "Package.swift",
+  "11": "make-app.sh",
+  "12": "SummaryProvider",
+  "13": "MeetingFile",
+  "14": "AudioSink",
+  "15": "ReminderCenter"
+}
