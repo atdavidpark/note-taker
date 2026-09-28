@@ -1,0 +1,11 @@
+{
+  "/Users/davidpark/note-taker/Sources/NoteTaker/AnthropicLocalAuth.swift" : {
+    "abi-baseline-json" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker.abi.json",
+    "const-values" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker-primary.swiftconstvalues",
+    "dependencies" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker-primary.d",
+    "diagnostics" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker-primary.dia",
+    "swiftdoc" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker.swiftdoc",
+    "swiftmodule" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker.swiftmodule",
+    "swiftsourceinfo" : "/Users/davidpark/note-taker/.build/out/Intermediates.noindex/NoteTaker.build/Release/NoteTaker-p.build/Objects-normal/arm64/NoteTaker.swiftsourceinfo"
+  }
+}

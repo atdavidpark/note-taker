@@ -1,0 +1,6 @@
+Target dependency graph (3 targets)
+Target 'AllExcludingTests' in project 'Aggregate'
+➜ Explicit dependency on target 'NoteTaker-product' in project 'NoteTaker'
+➜ Explicit dependency on target 'NoteTaker' in project 'NoteTaker'
+Target 'NoteTaker' in project 'NoteTaker' (no dependencies)
+Target 'NoteTaker-product' in project 'NoteTaker' (no dependencies)
