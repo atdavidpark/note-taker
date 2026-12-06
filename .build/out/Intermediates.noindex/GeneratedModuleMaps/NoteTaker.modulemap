@@ -1,4 +1,0 @@
-module NoteTaker {
-header "NoteTaker-Swift.h"
-export *
-}

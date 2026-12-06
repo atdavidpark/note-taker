@@ -1,0 +1,7 @@
+# SwiftPM build output
+.build/
+
+# Assembled app bundle (Scripts/make-app.sh)
+build/
+
+.DS_Store
