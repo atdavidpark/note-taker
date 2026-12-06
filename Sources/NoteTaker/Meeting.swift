@@ -15,8 +15,8 @@ enum SpeakerSource: String {
 struct TranscriptSegment: Identifiable {
     let id = UUID()
     let source: SpeakerSource
-    let time: TimeInterval // seconds since recording start
-    let text: String
+    var time: TimeInterval // seconds since recording start
+    var text: String
 }
 
 /// A moment flagged live during the meeting (⌥⌘K), pinned at its timestamp.

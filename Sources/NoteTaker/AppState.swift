@@ -342,14 +342,69 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Progressive transcription re-emits improved hypotheses for the same
-    /// stretch of audio. A new result supersedes any earlier segment from the
-    /// same source that starts at or after (within a small tolerance) its
-    /// start time; earlier finalized segments are untouched.
+    /// Progressive transcription re-emits the same stretch of audio as it
+    /// refines its guess, so one sentence can arrive several times — with a
+    /// start time that creeps forward and slightly different wording. A result
+    /// that closely matches the previous line from the same source, shortly
+    /// after it, updates that line instead of adding a duplicate row.
     private func integrate(_ segment: TranscriptSegment) {
-        segments.removeAll { $0.source == segment.source && $0.time >= segment.time - 0.25 }
+        if let index = segments.lastIndex(where: { $0.source == segment.source }) {
+            let previous = segments[index]
+            let gap = segment.time - previous.time
+            // A guess that starts where the previous one did is the same stretch
+            // of audio being extended word by word (“The” → “The bet” → “The beta
+            // shipped…”); the newer attempt supersedes it.
+            let sameStretch = abs(gap) <= 0.25
+            // Progressive mode can also creep the start forward by a second or
+            // two while barely changing the wording, which used to leave the
+            // same sentence several times in a row.
+            let reworded = gap >= -0.5 && gap <= 6 && Self.isRefinement(of: previous.text, by: segment.text)
+            if sameStretch || reworded {
+                // A hypothesis that only restates part of this row must not
+                // replace it — the words it no longer covers would be lost, and
+                // multi-sentence guesses do shrink like that as the start moves
+                // forward. Keep the row and let the next guess grow it again.
+                guard !Self.isTrim(previous.text, segment.text) else { return }
+                // Otherwise the newer guess is the better one: it covers the same
+                // audio and carries the refined wording.
+                var merged = previous
+                merged.time = segment.time
+                merged.text = segment.text
+                segments.remove(at: index)
+                let target = segments.firstIndex { $0.time > merged.time } ?? segments.endIndex
+                segments.insert(merged, at: target)
+                return
+            }
+        }
         let index = segments.firstIndex { $0.time > segment.time } ?? segments.endIndex
         segments.insert(segment, at: index)
+    }
+
+    /// Whether `new` looks like another attempt at `previous` rather than a
+    /// different sentence: it contains everything `previous` said, or the two
+    /// share most of their words (so “offlineing … roadm map” still matches
+    /// “offline … roadmap”).
+    private static func isRefinement(of previous: String, by new: String) -> Bool {
+        let a = words(in: previous)
+        let b = words(in: new)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a.isSubset(of: b) { return true }
+        return Double(a.intersection(b).count) / Double(a.union(b).count) >= 0.6
+    }
+
+    /// Whether `new` says strictly less than `previous` — every word of it is
+    /// already in the row, but not the other way round.
+    private static func isTrim(_ previous: String, _ new: String) -> Bool {
+        let a = words(in: previous)
+        let b = words(in: new)
+        guard !b.isEmpty else { return true }
+        return b.isSubset(of: a) && b.count < a.count
+    }
+
+    private static func words(in text: String) -> Set<String> {
+        Set(text.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init))
     }
 
     // MARK: - Key moments
