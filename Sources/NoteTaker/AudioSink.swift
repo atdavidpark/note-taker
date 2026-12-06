@@ -33,6 +33,7 @@ final class AudioSink {
     private let queue = DispatchQueue(label: "NoteTaker.AudioSink.encode", qos: .userInitiated)
     // Only touched on `queue`.
     private var file: AVAudioFile?
+    private var converter: AVAudioConverter?
     private var failed = false
 
     init(url: URL) {
@@ -52,32 +53,63 @@ final class AudioSink {
     func close() {
         queue.sync {
             file = nil
+            converter = nil
         }
     }
 
     private func encode(_ buffer: AVAudioPCMBuffer) {
         guard !failed else { return }
-        if file == nil {
-            let format = buffer.format
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: format.sampleRate,
-                AVNumberOfChannelsKey: Int(format.channelCount),
-                AVEncoderBitRateKey: 96_000,
-            ]
-            // Match the file's processing format to the incoming buffers so
-            // write(from:) accepts them directly; AVAudioFile encodes to AAC.
-            file = try? AVAudioFile(
-                forWriting: url,
-                settings: settings,
-                commonFormat: format.commonFormat,
-                interleaved: format.isInterleaved)
-            if file == nil {
-                failed = true
-                return
-            }
+        if file == nil { open(with: buffer.format) }
+        guard let file else { return }
+        if buffer.format == file.processingFormat {
+            try? file.write(from: buffer)
+            return
         }
-        try? file?.write(from: buffer)
+        // The output device changed mid-recording and the tap delivers a
+        // different format now. Convert into the file's established format so
+        // the recording keeps growing instead of stopping silently at the switch.
+        guard let converted = converted(buffer, to: file.processingFormat) else { return }
+        try? file.write(from: converted)
+    }
+
+    private func open(with format: AVAudioFormat) {
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: Int(format.channelCount),
+            AVEncoderBitRateKey: 96_000,
+        ]
+        // Match the file's processing format to the incoming buffers so
+        // write(from:) accepts them directly; AVAudioFile encodes to AAC.
+        file = try? AVAudioFile(
+            forWriting: url,
+            settings: settings,
+            commonFormat: format.commonFormat,
+            interleaved: format.isInterleaved)
+        if file == nil { failed = true }
+    }
+
+    private func converted(_ buffer: AVAudioPCMBuffer, to destination: AVAudioFormat) -> AVAudioPCMBuffer? {
+        if converter?.inputFormat != buffer.format || converter?.outputFormat != destination {
+            converter = AVAudioConverter(from: buffer.format, to: destination)
+        }
+        guard let converter else { return nil }
+        let ratio = destination.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+        guard let output = AVAudioPCMBuffer(pcmFormat: destination, frameCapacity: max(capacity, 1)) else { return nil }
+        var consumed = false
+        var conversionError: NSError?
+        let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
+            if consumed {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, output.frameLength > 0 else { return nil }
+        return output
     }
 }
 

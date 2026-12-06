@@ -4,17 +4,34 @@ import CoreAudio
 /// Captures everything the Mac plays (browser meeting audio included) using a
 /// Core Audio process tap (macOS 14.2+). Requires the "System Audio Recording"
 /// permission — audio only, no screen recording.
+///
+/// A tap is tied to whichever output device is current when it is created, so
+/// changing outputs mid-meeting — plugging in headphones, AirPods connecting —
+/// used to leave the capture dead for the rest of the recording. The recorder
+/// listens for that change and rebuilds the tap, so "Others" keeps being
+/// transcribed on the other side of the switch.
 final class SystemAudioRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
     private(set) var format: AVAudioFormat?
     private var onBuffer: ((AVAudioPCMBuffer) -> Void)?
     private(set) var isRunning = false
+    private var rebuildAttempts = 0
 
     func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
         self.onBuffer = onBuffer
+        try buildPipeline()
+        isRunning = true
+        observeDefaultOutputDevice()
+    }
 
+    // MARK: - Pipeline
+
+    /// Builds the tap, a private aggregate device around it, and the IO proc
+    /// that copies buffers out. Runs at start and again after a device change.
+    private func buildPipeline() throws {
         // 1. Tap on all system audio except our own process.
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.name = "NoteTaker System Audio Tap"
@@ -37,7 +54,7 @@ final class SystemAudioRecorder {
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &asbd)
         guard status == noErr, let tapFormat = AVAudioFormat(streamDescription: &asbd) else {
-            cleanUp()
+            tearDownPipeline()
             throw NoteTakerError.coreAudio("read tap format", status)
         }
         format = tapFormat
@@ -58,7 +75,7 @@ final class SystemAudioRecorder {
         var newAggregateID = AudioObjectID(kAudioObjectUnknown)
         status = AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &newAggregateID)
         guard status == noErr, newAggregateID != kAudioObjectUnknown else {
-            cleanUp()
+            tearDownPipeline()
             throw NoteTakerError.coreAudio("create aggregate device", status)
         }
         aggregateID = newAggregateID
@@ -68,17 +85,85 @@ final class SystemAudioRecorder {
             self?.deliver(bufferList: inInputData)
         }
         guard status == noErr, ioProcID != nil else {
-            cleanUp()
+            tearDownPipeline()
             throw NoteTakerError.coreAudio("create IO proc", status)
         }
 
         status = AudioDeviceStart(aggregateID, ioProcID)
         guard status == noErr else {
-            cleanUp()
+            tearDownPipeline()
             throw NoteTakerError.coreAudio("start device", status)
         }
-        isRunning = true
     }
+
+    private func tearDownPipeline() {
+        if aggregateID != kAudioObjectUnknown, let procID = ioProcID {
+            AudioDeviceStop(aggregateID, procID)
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        }
+        ioProcID = nil
+        if aggregateID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(aggregateID)
+            aggregateID = AudioObjectID(kAudioObjectUnknown)
+        }
+        if tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = AudioObjectID(kAudioObjectUnknown)
+        }
+        format = nil
+    }
+
+    // MARK: - Output device changes
+
+    private func observeDefaultOutputDevice() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.defaultOutputDeviceChanged()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
+        deviceListener = status == noErr ? block : nil
+    }
+
+    private func removeDeviceListener() {
+        guard let listener = deviceListener else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, listener)
+        deviceListener = nil
+    }
+
+    private func defaultOutputDeviceChanged() {
+        guard isRunning else { return }
+        rebuildPipeline()
+    }
+
+    /// Rebuilds around the new output device. The HAL can still be settling when
+    /// the notification lands, so a failure is retried shortly after rather than
+    /// ending capture for the rest of the meeting.
+    private func rebuildPipeline() {
+        tearDownPipeline()
+        do {
+            try buildPipeline()
+            rebuildAttempts = 0
+        } catch {
+            guard isRunning, rebuildAttempts < 8 else { return }
+            rebuildAttempts += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                // Another device change may have already rebuilt the pipeline.
+                guard let self, self.isRunning, self.tapID == kAudioObjectUnknown else { return }
+                self.rebuildPipeline()
+            }
+        }
+    }
+
+    // MARK: - Buffer delivery
 
     private func deliver(bufferList: UnsafePointer<AudioBufferList>) {
         guard let format, let onBuffer else { return }
@@ -106,24 +191,9 @@ final class SystemAudioRecorder {
 
     func stop() {
         guard isRunning || tapID != kAudioObjectUnknown else { return }
-        cleanUp()
         isRunning = false
-    }
-
-    private func cleanUp() {
-        if aggregateID != kAudioObjectUnknown, let procID = ioProcID {
-            AudioDeviceStop(aggregateID, procID)
-            AudioDeviceDestroyIOProcID(aggregateID, procID)
-        }
-        ioProcID = nil
-        if aggregateID != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(aggregateID)
-            aggregateID = AudioObjectID(kAudioObjectUnknown)
-        }
-        if tapID != kAudioObjectUnknown {
-            AudioHardwareDestroyProcessTap(tapID)
-            tapID = AudioObjectID(kAudioObjectUnknown)
-        }
+        removeDeviceListener()
+        tearDownPipeline()
         onBuffer = nil
     }
 }
