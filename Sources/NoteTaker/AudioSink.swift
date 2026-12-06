@@ -35,6 +35,28 @@ final class AudioSink {
     private var file: AVAudioFile?
     private var converter: AVAudioConverter?
     private var failed = false
+    private var capturedSeconds: TimeInterval = 0
+
+    /// What this track has captured so far. Used to tell a real 00:00 line from
+    /// a hypothesis the recogniser made over leading silence.
+    struct CaptureActivity {
+        /// Whether any buffer reached the file at all — false when the track never
+        /// started, e.g. a tap that was never granted audio.
+        var receivedAudio = false
+        /// Seconds into the capture at which the first audible sample arrived,
+        /// `nil` while the track has carried nothing above the noise floor.
+        var firstSignal: TimeInterval?
+    }
+
+    private let activityLock = NSLock()
+    private var captured = CaptureActivity()
+
+    /// Snapshot that is safe to read on another thread while capture runs.
+    var captureActivity: CaptureActivity {
+        activityLock.lock()
+        defer { activityLock.unlock() }
+        return captured
+    }
 
     init(url: URL) {
         self.url = url
@@ -58,6 +80,17 @@ final class AudioSink {
     }
 
     private func encode(_ buffer: AVAudioPCMBuffer) {
+        // Written only while the activity is still settling, so the lock is taken
+        // at most twice per file; readers on the main thread see a full snapshot.
+        let bufferPeak = captured.firstSignal == nil ? peak(of: buffer) : 0
+        if !captured.receivedAudio || (captured.firstSignal == nil && bufferPeak > 0.004) {
+            activityLock.lock()
+            captured.receivedAudio = true
+            if captured.firstSignal == nil, bufferPeak > 0.004 { captured.firstSignal = capturedSeconds }
+            activityLock.unlock()
+        }
+        let rate = buffer.format.sampleRate
+        if rate > 0 { capturedSeconds += Double(buffer.frameLength) / rate }
         guard !failed else { return }
         if file == nil { open(with: buffer.format) }
         guard let file else { return }
@@ -87,6 +120,20 @@ final class AudioSink {
             commonFormat: format.commonFormat,
             interleaved: format.isInterleaved)
         if file == nil { failed = true }
+    }
+
+    /// Highest absolute sample in the buffer (-1…1), used only to spot the first
+    /// moment the track was not silent.
+    private func peak(of buffer: AVAudioPCMBuffer) -> Float {
+        guard let channels = buffer.floatChannelData else { return 0 }
+        var peak: Float = 0
+        for channel in 0..<Int(buffer.format.channelCount) {
+            let samples = channels[channel]
+            for frame in 0..<Int(buffer.frameLength) {
+                peak = max(peak, abs(samples[frame]))
+            }
+        }
+        return peak
     }
 
     private func converted(_ buffer: AVAudioPCMBuffer, to destination: AVAudioFormat) -> AVAudioPCMBuffer? {

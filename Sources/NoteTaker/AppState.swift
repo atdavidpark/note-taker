@@ -52,6 +52,18 @@ final class AppState: ObservableObject {
     private let gate = CaptureGate()
     private var micSink: AudioSink?
     private var systemSink: AudioSink?
+
+    /// What each track actually recorded, read once capture has stopped.
+    private struct CaptureActivity {
+        var receivedAudio: Bool
+        var firstSignal: TimeInterval?
+    }
+    private var captureActivity: [SpeakerSource: CaptureActivity] = [:]
+    private var sweptSources: Set<SpeakerSource> = []
+
+    /// How long a track may stay quiet before a 00:00 stamp is treated as a guess
+    /// made over the silence that preceded the speech.
+    private static let leadingSilenceLimit: TimeInterval = 4
     private var pausedAccumulated: TimeInterval = 0
     private var pauseBegan: Date?
     private var autosaveTask: Task<Void, Never>?
@@ -188,6 +200,8 @@ final class AppState: ObservableObject {
             self.systemEngine = systemEngine
 
             segments = []
+            captureActivity = [:]
+            sweptSources = []
             keyMoments = []
             summary = nil
             lastSavedURL = nil
@@ -259,6 +273,7 @@ final class AppState: ObservableObject {
     private func stop() async {
         meetingDuration = elapsedTime
         await teardownCapture()
+        discardPhantomStartSegments()
         recordingStart = nil
         pausedAccumulated = 0
         pauseBegan = nil
@@ -311,8 +326,16 @@ final class AppState: ObservableObject {
         systemRecorder?.stop()
         systemRecorder = nil
         micSink?.close()
-        micSink = nil
         systemSink?.close()
+        captureActivity[.me] = micSink.map { sink in
+            let activity = sink.captureActivity
+            return CaptureActivity(receivedAudio: activity.receivedAudio, firstSignal: activity.firstSignal)
+        }
+        captureActivity[.others] = systemSink.map { sink in
+            let activity = sink.captureActivity
+            return CaptureActivity(receivedAudio: activity.receivedAudio, firstSignal: activity.firstSignal)
+        }
+        micSink = nil
         systemSink = nil
         if let micEngine { await micEngine.finish() }
         if let systemEngine { await systemEngine.finish() }
@@ -347,7 +370,20 @@ final class AppState: ObservableObject {
     /// start time that creeps forward and slightly different wording. A result
     /// that closely matches the previous line from the same source, shortly
     /// after it, updates that line instead of adding a duplicate row.
-    private func integrate(_ segment: TranscriptSegment) {
+    private func integrate(_ rawSegment: TranscriptSegment) {
+        var segment = rawSegment
+        // While recording, the capture already knows how long each track stayed
+        // silent. If it was quiet long enough that 00:00 cannot be what the audio
+        // says, place the line where sound actually began — so the live transcript
+        // and the crash-safety autosave never show a phantom 00:00 either.
+        if let onset = displacedOnset(for: segment.source) {
+            if sweptSources.insert(segment.source).inserted {
+                // Anything already sitting at 00:00 for this track was a guess
+                // made over that silence; the later rows carry the speech.
+                segments.removeAll { $0.source == segment.source && $0.time < 1 }
+            }
+            if segment.time < 1 { segment.time = onset }
+        }
         if let index = segments.lastIndex(where: { $0.source == segment.source }) {
             let previous = segments[index]
             let gap = segment.time - previous.time
@@ -378,6 +414,50 @@ final class AppState: ObservableObject {
         }
         let index = segments.firstIndex { $0.time > segment.time } ?? segments.endIndex
         segments.insert(segment, at: index)
+    }
+
+    /// Where a track's audio really starts, when it stayed silent long enough that
+    /// a 00:00 timestamp cannot be what the recording says.
+    private func displacedOnset(for source: SpeakerSource) -> TimeInterval? {
+        let sink = source == .me ? micSink : systemSink
+        guard let activity = sink?.captureActivity, activity.receivedAudio,
+              let firstSignal = activity.firstSignal,
+              firstSignal > Self.leadingSilenceLimit
+        else { return nil }
+        return firstSignal
+    }
+
+    /// Speech recognition can stamp its first hypothesis at 00:00 for speech that
+    /// only began much later — a guess made over the leading silence, or a
+    /// fragment of an utterance it also reports at its real time. The capture
+    /// measured when each track first became audible, so a 00:00 line is checked
+    /// against that instead of trusted.
+    private func discardPhantomStartSegments() {
+        guard !segments.isEmpty else { return }
+
+        func onset(displacedFor source: SpeakerSource) -> TimeInterval? {
+            guard let activity = captureActivity[source], activity.receivedAudio else { return nil }
+            let firstSignal = activity.firstSignal ?? .infinity
+            return firstSignal > Self.leadingSilenceLimit ? firstSignal : nil
+        }
+
+        let phantomIndices = segments.indices.filter { index in
+            let segment = segments[index]
+            guard segment.time < 1, onset(displacedFor: segment.source) != nil else { return false }
+            // Only lines the rest of the transcript covers are dropped; a lone
+            // line is moved to where its audio actually starts instead.
+            return segments.contains { $0.source == segment.source && $0.time >= 1 }
+        }
+        if !phantomIndices.isEmpty {
+            let dropped = Set(phantomIndices)
+            segments = segments.enumerated().filter { !dropped.contains($0.offset) }.map(\.element)
+        }
+        for index in segments.indices {
+            let segment = segments[index]
+            guard segment.time < 1, let start = onset(displacedFor: segment.source), start.isFinite else { continue }
+            segments[index].time = start
+        }
+        segments.sort { $0.time < $1.time }
     }
 
     /// Whether `new` looks like another attempt at `previous` rather than a
