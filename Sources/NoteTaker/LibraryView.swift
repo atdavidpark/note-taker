@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// One saved meeting on disk, parsed for the library.
-struct MeetingFile: Identifiable, Hashable {
-    struct Row: Identifiable, Hashable {
+struct MeetingFile: Identifiable, Hashable, Sendable {
+    struct Row: Identifiable, Hashable, Sendable {
         let id: Int
         let time: TimeInterval
         let speaker: String?  // nil = key moment
@@ -17,6 +17,9 @@ struct MeetingFile: Identifiable, Hashable {
     let durationText: String?
     let content: String
     let rows: [Row]
+    /// Lowercased title + content, built once at load so filtering doesn't
+    /// re-scan every transcript case-insensitively on each keystroke.
+    let searchText: String
 
     var id: URL { url }
 
@@ -69,7 +72,8 @@ struct MeetingFile: Identifiable, Hashable {
             sizeBytes: values?.fileSize ?? 0,
             durationText: durationText,
             content: content,
-            rows: parseRows(content)
+            rows: parseRows(content),
+            searchText: (title + "\n" + content).lowercased()
         )
     }
 
@@ -146,13 +150,12 @@ struct LibraryView: View {
     @State private var selection: URL?
     @State private var tab: DetailTab = .transcript
     @State private var deleteCandidate: MeetingFile?
+    @State private var loadGeneration = 0
 
     private var filtered: [MeetingFile] {
         guard !query.isEmpty else { return files }
-        return files.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || $0.content.localizedCaseInsensitiveContains(query)
-        }
+        let needle = query.lowercased()
+        return files.filter { $0.searchText.contains(needle) }
     }
 
     var body: some View {
@@ -251,9 +254,21 @@ struct LibraryView: View {
     }
 
     private func reload() {
-        files = state.store.allMeetings().compactMap(MeetingFile.load)
-        if selection == nil || !files.contains(where: { $0.url == selection }) {
-            selection = files.first?.url
+        let urls = state.store.allMeetings()
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        // Reading and parsing every transcript is disk work; doing it inline
+        // froze the window until a large library finished loading.
+        Task { @MainActor in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                urls.compactMap(MeetingFile.load)
+            }.value
+            // A newer reload superseded this one, or the view went away.
+            guard generation == loadGeneration else { return }
+            files = loaded
+            if selection == nil || !files.contains(where: { $0.url == selection }) {
+                selection = files.first?.url
+            }
         }
     }
 

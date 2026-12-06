@@ -123,7 +123,7 @@ enum SummaryService {
         case .apiKey(let key) where !key.isEmpty:
             request.setValue(key, forHTTPHeaderField: "x-api-key")
         case .claudeLocalCredentials:
-            let credential = try AnthropicLocalAuth.credential()
+            let credential = try await AnthropicLocalAuth.credential()
             if credential.isOAuth {
                 request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
                 request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")

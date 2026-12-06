@@ -8,6 +8,10 @@ struct MenuBarView: View {
     @AppStorage("transcriptionLocale") private var transcriptionLocale = "auto"
 
     var body: some View {
+        // Scanned once per render — this used to rescan the directory for every
+        // menu that listed recents, and the menu body re-evaluates on each
+        // status change.
+        let recents = state.store.recentMeetings()
         if !statusLine.isEmpty {
             Text(statusLine)
         }
@@ -47,7 +51,6 @@ struct MenuBarView: View {
             if !state.segments.isEmpty {
                 Button(L10n.t("Copy Last Transcript", "최근 녹취록 복사")) { state.copyTranscript() }
             }
-            let recents = state.store.recentMeetings()
             Button(L10n.t("Summarize Last Meeting", "최근 회의 요약")) {
                 state.summarizeLastMeeting()
             }
@@ -74,7 +77,6 @@ struct MenuBarView: View {
         .disabled(state.status != .idle)
 
         Menu(L10n.t("Recent Meetings", "최근 회의")) {
-            let recents = state.store.recentMeetings()
             if recents.isEmpty {
                 Text(L10n.t("No meetings yet", "아직 회의가 없습니다"))
             }

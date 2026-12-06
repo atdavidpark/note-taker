@@ -36,9 +36,16 @@ enum AnthropicLocalAuth {
 
     /// Preferred path: ask the `ant` CLI, which refreshes expired tokens.
     /// Fallback: read the newest credentials file from the config directory.
-    static func credential() throws -> Credential {
-        if let ant = antBinaryPath(), let token = try? runAnt(ant), !token.isEmpty {
-            return Credential(token: token, isOAuth: !token.hasPrefix("sk-ant-api"))
+    static func credential() async throws -> Credential {
+        if let ant = antBinaryPath() {
+            // The CLI can take a while (it may refresh a token over the network)
+            // and it is a blocking subprocess, so keep it off the main thread.
+            let token = await Task.detached(priority: .userInitiated) {
+                (try? Self.runAnt(ant)) ?? ""
+            }.value
+            if !token.isEmpty {
+                return Credential(token: token, isOAuth: !token.hasPrefix("sk-ant-api"))
+            }
         }
         if let fromDisk = credentialFromDisk() {
             return fromDisk

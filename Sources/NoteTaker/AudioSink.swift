@@ -21,11 +21,17 @@ final class CaptureGate {
 }
 
 /// Writes captured PCM buffers to an AAC (.m4a) file — roughly 25× smaller
-/// than raw WAV at speech-transparent quality. Created on the main thread,
-/// written from a single audio thread; the file opens lazily with the first
-/// buffer's format and closes on deallocation or `close()`.
+/// than raw WAV at speech-transparent quality. Created on the main thread.
+///
+/// Encoding runs on a private serial queue, not on the audio thread that
+/// delivers the buffers: AAC encoding takes long enough to cause capture
+/// dropouts, and the callback's buffer is only valid until it returns, so each
+/// buffer is copied before being queued. Buffers are encoded in arrival order;
+/// the file opens lazily with the first one and closes in `close()`.
 final class AudioSink {
     private let url: URL
+    private let queue = DispatchQueue(label: "NoteTaker.AudioSink.encode", qos: .userInitiated)
+    // Only touched on `queue`.
     private var file: AVAudioFile?
     private var failed = false
 
@@ -33,7 +39,23 @@ final class AudioSink {
         self.url = url
     }
 
+    /// Called from the capture audio thread — copies and returns immediately.
     func write(_ buffer: AVAudioPCMBuffer) {
+        guard let copy = buffer.deepCopy() else { return }
+        queue.async { [weak self] in
+            self?.encode(copy)
+        }
+    }
+
+    /// Waits for queued buffers to finish encoding, then closes the file so its
+    /// trailer is written. Called once capture has stopped.
+    func close() {
+        queue.sync {
+            file = nil
+        }
+    }
+
+    private func encode(_ buffer: AVAudioPCMBuffer) {
         guard !failed else { return }
         if file == nil {
             let format = buffer.format
@@ -57,8 +79,24 @@ final class AudioSink {
         }
         try? file?.write(from: buffer)
     }
+}
 
-    func close() {
-        file = nil
+extension AVAudioPCMBuffer {
+    /// Deep copy that stays valid past the audio callback that produced it.
+    func deepCopy() -> AVAudioPCMBuffer? {
+        guard frameLength > 0,
+              let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength)
+        else { return nil }
+        copy.frameLength = frameLength
+        let source = UnsafeMutableAudioBufferListPointer(mutableAudioBufferList)
+        let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        guard source.count == destination.count else { return nil }
+        for index in 0..<source.count {
+            guard let src = source[index].mData, let dst = destination[index].mData else { return nil }
+            let bytes = min(source[index].mDataByteSize, destination[index].mDataByteSize)
+            memcpy(dst, src, Int(bytes))
+            destination[index].mDataByteSize = bytes
+        }
+        return copy
     }
 }

@@ -50,18 +50,28 @@ struct Meeting {
         return "\(s)s"
     }
 
-    var markdown: String {
-        var lines: [String] = []
+    /// Reused across writes: `markdown` is rebuilt on every autosave, and a fresh
+    /// `DateFormatter` each time is needlessly expensive. Main-actor callers only.
+    private static let headerFormatter: DateFormatter = {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm"
+        df.locale = Locale(identifier: "en_US_POSIX")
+        return df
+    }()
+
+    var markdown: String {
+        var lines: [String] = []
+        lines.reserveCapacity(segments.count * 3 + keyMoments.count * 2 + 16)
         lines.append("# \(title)")
         lines.append("")
-        lines.append("*\(L10n.t("Recorded", "녹음")) \(df.string(from: date)) · \(Meeting.durationText(duration))*")
+        lines.append("*\(L10n.t("Recorded", "녹음")) \(Self.headerFormatter.string(from: date)) · \(Meeting.durationText(duration))*")
         lines.append("")
-        if !keyMoments.isEmpty {
+        // Sorted once and reused by both the key-moments list and the body.
+        let moments = keyMoments.sorted { $0.time < $1.time }
+        if !moments.isEmpty {
             lines.append("## \(L10n.t("Key Moments", "주요 순간"))")
             lines.append("")
-            for moment in keyMoments.sorted(by: { $0.time < $1.time }) {
+            for moment in moments {
                 lines.append("- ⭐ \(Meeting.timestamp(moment.time)) · \(moment.note)")
             }
             lines.append("")
@@ -77,28 +87,26 @@ struct Meeting {
         if segments.isEmpty && keyMoments.isEmpty {
             lines.append(L10n.t("_No speech was detected._", "_감지된 음성이 없습니다._"))
         }
-        // Interleave segments and key moments in time order.
-        enum Entry {
-            case segment(TranscriptSegment)
-            case moment(KeyMoment)
-            var time: TimeInterval {
-                switch self {
-                case .segment(let s): return s.time
-                case .moment(let m): return m.time
-                }
-            }
-        }
-        let entries: [Entry] = (segments.map(Entry.segment) + keyMoments.map(Entry.moment))
-            .sorted { $0.time < $1.time }
-        for entry in entries {
-            switch entry {
-            case .segment(let segment):
+        // Interleave segments and key moments in time order. Segments arrive
+        // already sorted (`AppState.integrate` inserts in place) and `moments`
+        // is sorted above, so merge the two lists rather than concatenating and
+        // re-sorting everything on each write.
+        var segmentIndex = 0
+        var momentIndex = 0
+        while segmentIndex < segments.count || momentIndex < moments.count {
+            let takeSegment = momentIndex >= moments.count
+                || (segmentIndex < segments.count && segments[segmentIndex].time <= moments[momentIndex].time)
+            if takeSegment {
+                let segment = segments[segmentIndex]
                 lines.append("**\(segment.source.displayName)** (\(Meeting.timestamp(segment.time)))")
                 lines.append(segment.text)
                 lines.append("")
-            case .moment(let moment):
+                segmentIndex += 1
+            } else {
+                let moment = moments[momentIndex]
                 lines.append("> ⭐ \(Meeting.timestamp(moment.time)) · \(moment.note)")
                 lines.append("")
+                momentIndex += 1
             }
         }
         return lines.joined(separator: "\n")

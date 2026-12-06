@@ -55,6 +55,7 @@ final class AppState: ObservableObject {
     private var pausedAccumulated: TimeInterval = 0
     private var pauseBegan: Date?
     private var autosaveTask: Task<Void, Never>?
+    private var hotKeysRegistered = false
     let reminders = ReminderCenter()
 
     /// Recording time excluding pauses — this matches the audio timeline the
@@ -97,6 +98,11 @@ final class AppState: ObservableObject {
     // MARK: - Hotkeys
 
     func registerHotKeys() {
+        // `onAppear` can fire more than once (the menu bar label is rebuilt on
+        // some state changes); registering twice would leak hotkey refs and run
+        // each handler twice per press.
+        guard !hotKeysRegistered else { return }
+        hotKeysRegistered = true
         // ⌥⌘R — toggle recording from anywhere.
         HotKeyCenter.shared.register(
             id: HotKeyCenter.ID.toggleRecording,
@@ -203,9 +209,9 @@ final class AppState: ObservableObject {
             gate.isPaused = false
 
             if keepAudioFiles {
-                let df = DateFormatter()
-                df.dateFormat = "yyyy-MM-dd HH.mm"
-                let base = "\(df.string(from: meetingDate)) \(meetingTitle)"
+                // Same stamp the transcript file uses, so audio and Markdown pair
+                // up regardless of future naming changes.
+                let base = store.baseName(date: meetingDate, title: meetingTitle)
                 try? FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
                 micSink = AudioSink(url: store.directory.appendingPathComponent("\(base) mic.m4a"))
                 systemSink = AudioSink(url: store.directory.appendingPathComponent("\(base) system.m4a"))

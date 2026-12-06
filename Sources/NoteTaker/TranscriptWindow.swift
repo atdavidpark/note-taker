@@ -26,8 +26,27 @@ struct TranscriptWindow: View {
     }
 
     private var rows: [Row] {
-        (state.segments.map(Row.segment) + state.keyMoments.map(Row.moment))
-            .sorted { $0.time < $1.time }
+        // Segments are stored in time order (`AppState.integrate` inserts them in
+        // place) and key moments are appended chronologically, so merge the two
+        // lists instead of concatenating and sorting on every update.
+        let segments = state.segments
+        let moments = state.keyMoments
+        var rows: [Row] = []
+        rows.reserveCapacity(segments.count + moments.count)
+        var segmentIndex = 0
+        var momentIndex = 0
+        while segmentIndex < segments.count || momentIndex < moments.count {
+            let takeSegment = momentIndex >= moments.count
+                || (segmentIndex < segments.count && segments[segmentIndex].time <= moments[momentIndex].time)
+            if takeSegment {
+                rows.append(.segment(segments[segmentIndex]))
+                segmentIndex += 1
+            } else {
+                rows.append(.moment(moments[momentIndex]))
+                momentIndex += 1
+            }
+        }
+        return rows
     }
 
     var body: some View {

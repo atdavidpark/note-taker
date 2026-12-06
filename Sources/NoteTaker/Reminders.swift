@@ -13,6 +13,10 @@ final class ReminderCenter: NSObject, UNUserNotificationCenterDelegate {
     private var notifiedEventIDs: Set<String> = []
     private var notificationsAuthorized = false
     private var calendarAuthorized = false
+    // Without these, a denied permission was re-requested on every 30-second
+    // poll forever.
+    private var calendarAuthorizationRequested = false
+    private var notificationsAuthorizationRequested = false
 
     func start() {
         guard pollTask == nil else { return }
@@ -40,10 +44,14 @@ final class ReminderCenter: NSObject, UNUserNotificationCenterDelegate {
         guard UserDefaults.standard.bool(forKey: "meetingReminders") else { return }
 
         if !calendarAuthorized {
+            guard !calendarAuthorizationRequested else { return }
+            calendarAuthorizationRequested = true
             calendarAuthorized = (try? await eventStore.requestFullAccessToEvents()) ?? false
             guard calendarAuthorized else { return }
         }
         if !notificationsAuthorized {
+            guard !notificationsAuthorizationRequested else { return }
+            notificationsAuthorizationRequested = true
             notificationsAuthorized = (try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])) ?? false
             guard notificationsAuthorized else { return }

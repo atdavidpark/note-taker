@@ -28,6 +28,10 @@ private struct SummarySettings: View {
     @AppStorage("anthropicAuth") private var anthropicAuthMode = "local"
     @State private var apiKeyInput = ""
     @State private var keyStatus = ""
+    // Cached because Keychain reads and config-dir probes ran on every redraw of
+    // this pane's body.
+    @State private var hasStoredKey = false
+    @State private var hasLocalCredentials = false
 
     private var provider: SummaryProvider {
         SummaryProvider(rawValue: providerRaw) ?? .anthropic
@@ -95,12 +99,12 @@ private struct SummarySettings: View {
                     .pickerStyle(.segmented)
                     if anthropicAuthMode == "local" {
                         Label(
-                            AnthropicLocalAuth.hasLocalCredentials
+                            hasLocalCredentials
                                 ? L10n.t("Local credentials detected — no key needed.", "로컬 인증 정보를 찾았습니다 — 키가 필요 없습니다.")
                                 : L10n.t(
                                     "No local credentials found. Install the ant CLI (brew install anthropics/tap/ant) and run `ant auth login`.",
                                     "로컬 인증 정보가 없습니다. ant CLI를 설치하고(brew install anthropics/tap/ant) `ant auth login`을 실행하세요."),
-                            systemImage: AnthropicLocalAuth.hasLocalCredentials ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                            systemImage: hasLocalCredentials ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                         )
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -138,7 +142,7 @@ private struct SummarySettings: View {
                             refreshKeyStatus()
                         }
                         .disabled(apiKeyInput.isEmpty)
-                        if Keychain.get(account: provider.keychainAccount) != nil {
+                        if hasStoredKey {
                             Button(L10n.t("Remove Key", "키 삭제")) {
                                 Keychain.set("", account: provider.keychainAccount)
                                 refreshKeyStatus()
@@ -176,12 +180,15 @@ private struct SummarySettings: View {
         .id("summary-pane-\(providerRaw)")
         .task(id: providerRaw) {
             apiKeyInput = ""
+            hasLocalCredentials = AnthropicLocalAuth.hasLocalCredentials
             refreshKeyStatus()
         }
     }
 
     private func refreshKeyStatus() {
-        keyStatus = Keychain.get(account: provider.keychainAccount) != nil
+        let saved = Keychain.get(account: provider.keychainAccount)
+        hasStoredKey = saved != nil
+        keyStatus = saved != nil
             ? L10n.t("✓ A key is saved in your Keychain", "✓ 키체인에 키가 저장되어 있습니다")
             : L10n.t("No key saved yet", "저장된 키가 없습니다")
     }

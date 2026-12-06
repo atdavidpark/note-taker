@@ -2,18 +2,32 @@ import Foundation
 
 /// Saves meetings as Markdown files in ~/Documents/Meeting Notes.
 struct MeetingStore {
+    /// `DateFormatter` is expensive to build and the stamp is requested on every
+    /// autosave, so keep one. All callers are main-actor; the POSIX locale keeps
+    /// the 24-hour pattern from being rewritten by the user's clock settings.
+    private static let stampFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH.mm"
+        df.locale = Locale(identifier: "en_US_POSIX")
+        return df
+    }()
+
     var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
         return docs.appendingPathComponent("Meeting Notes", isDirectory: true)
     }
 
+    /// `yyyy-MM-dd HH.mm Title` — shared by the transcript file and its
+    /// companion audio files so the two always stay paired.
+    func baseName(date: Date, title: String) -> String {
+        "\(Self.stampFormatter.string(from: date)) \(title)"
+    }
+
     /// Deterministic file location for a meeting — shared by autosave (during
     /// recording) and the final save so both write the same file.
     func fileURL(date: Date, title: String) -> URL {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd HH.mm"
-        return directory.appendingPathComponent("\(df.string(from: date)) \(title).md")
+        directory.appendingPathComponent("\(baseName(date: date, title: title)).md")
     }
 
     @discardableResult
@@ -45,14 +59,16 @@ struct MeetingStore {
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: .skipsHiddenFiles
         )) ?? []
+        // Read each modification date once, then sort by the value — the
+        // comparator used to re-fetch both files' dates on every comparison.
         return urls
             .filter { $0.pathExtension == "md" }
-            .sorted { lhs, rhs in
-                let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return l > r
+            .map { url in
+                (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate) ?? .distantPast)
             }
+            .sorted { $0.1 > $1.1 }
             .prefix(limit)
-            .map { $0 }
+            .map(\.0)
     }
 }
