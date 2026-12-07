@@ -73,10 +73,13 @@ final class AudioSink {
     }
 
     /// Called from the capture audio thread with a buffer the caller allocated
-    /// and will not touch again, so it is encoded without a second copy.
-    func writeOwned(_ buffer: AVAudioPCMBuffer) {
+    /// and will not touch again, so it is encoded without a second copy. The
+    /// buffer goes back to `recycle` once its audio is in the file, which lets
+    /// the capture side reuse its buffers instead of allocating per callback.
+    func writeOwned(_ buffer: AVAudioPCMBuffer, recycle: @escaping (AVAudioPCMBuffer) -> Void) {
         queue.async { [weak self] in
             self?.encode(buffer)
+            recycle(buffer)
         }
     }
 

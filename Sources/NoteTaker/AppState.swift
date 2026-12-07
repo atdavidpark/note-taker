@@ -250,11 +250,20 @@ final class AppState: ObservableObject {
             micRecorder = mic
 
             let system = SystemAudioRecorder()
-            try system.start { buffer in
-                guard !gate.isPaused else { return }
-                // The recorder hands over a private copy it never touches again.
-                systemSink?.writeOwned(buffer)
+            try system.start { buffer, recycle in
+                guard !gate.isPaused else {
+                    recycle(buffer)
+                    return
+                }
+                // The recorder lends the buffer it just filled and takes it back
+                // once the track has encoded it, so it is filled again instead
+                // of a new one being allocated for every audio buffer.
                 systemEngine.ingest(buffer)
+                if let sink = systemSink {
+                    sink.writeOwned(buffer, recycle: recycle)
+                } else {
+                    recycle(buffer)
+                }
             }
             systemRecorder = system
 

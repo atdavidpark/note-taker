@@ -52,7 +52,12 @@ final class TranscriptionEngine {
     /// preferred format and feeds the analyzer.
     func ingest(_ buffer: AVAudioPCMBuffer) {
         guard let converted = convert(buffer) else { return }
-        inputContinuation.yield(AnalyzerInput(buffer: converted))
+        // The caller reuses its capture buffer once this returns, so when the
+        // formats already match the analyzer gets a copy rather than a reference
+        // to memory that is about to be overwritten.
+        let input = converted === buffer ? buffer.deepCopy() : converted
+        guard let input else { return }
+        inputContinuation.yield(AnalyzerInput(buffer: input))
     }
 
     func finish() async {

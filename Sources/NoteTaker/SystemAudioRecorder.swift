@@ -16,11 +16,18 @@ final class SystemAudioRecorder {
     private var ioProcID: AudioDeviceIOProcID?
     private var deviceListener: AudioObjectPropertyListenerBlock?
     private(set) var format: AVAudioFormat?
-    private var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    /// Receives each captured buffer together with a closure that returns it
+    /// for reuse once the consumer has finished reading it.
+    private var onBuffer: ((AVAudioPCMBuffer, @escaping (AVAudioPCMBuffer) -> Void) -> Void)?
     private(set) var isRunning = false
     private var rebuildAttempts = 0
 
-    func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
+    /// Buffers the IO proc filled on earlier cycles, ready to be filled again.
+    private var idleBuffers: [AVAudioPCMBuffer] = []
+    private let bufferLock = NSLock()
+    private static let idleBufferLimit = 8
+
+    func start(onBuffer: @escaping (AVAudioPCMBuffer, @escaping (AVAudioPCMBuffer) -> Void) -> Void) throws {
         self.onBuffer = onBuffer
         try buildPipeline()
         isRunning = true
@@ -111,6 +118,9 @@ final class SystemAudioRecorder {
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
         format = nil
+        bufferLock.lock()
+        idleBuffers.removeAll()
+        bufferLock.unlock()
     }
 
     // MARK: - Output device changes
@@ -165,12 +175,36 @@ final class SystemAudioRecorder {
 
     // MARK: - Buffer delivery
 
+    /// Takes a buffer to fill: one from an earlier cycle when its size still
+    /// fits, otherwise a new one. Recycling keeps the realtime callback from
+    /// allocating roughly once per 10 ms of audio for the whole meeting.
+    private func checkout(frameCapacity: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+        bufferLock.lock()
+        if let index = idleBuffers.lastIndex(where: { $0.frameCapacity >= frameCapacity }) {
+            let buffer = idleBuffers.remove(at: index)
+            bufferLock.unlock()
+            return buffer
+        }
+        bufferLock.unlock()
+        guard let format else { return nil }
+        return AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity)
+    }
+
+    private func checkIn(_ buffer: AVAudioPCMBuffer) {
+        // A device change can replace the format while a buffer is out; such a
+        // buffer can never match the new tap, so it is simply dropped.
+        guard buffer.format == format else { return }
+        bufferLock.lock()
+        if idleBuffers.count < Self.idleBufferLimit { idleBuffers.append(buffer) }
+        bufferLock.unlock()
+    }
+
     private func deliver(bufferList: UnsafePointer<AudioBufferList>) {
         guard let format, let onBuffer else { return }
         let mutableList = UnsafeMutablePointer(mutating: bufferList)
         guard let source = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: mutableList, deallocator: nil),
               source.frameLength > 0,
-              let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: source.frameLength)
+              let copy = checkout(frameCapacity: source.frameLength)
         else { return }
         copy.frameLength = source.frameLength
         // Copy the raw audio buffer list byte-for-byte. This is correct for both
@@ -186,7 +220,9 @@ final class SystemAudioRecorder {
             memcpy(dst, src, Int(bytes))
             destinationBuffers[index].mDataByteSize = bytes
         }
-        onBuffer(copy)
+        onBuffer(copy) { [weak self] buffer in
+            self?.checkIn(buffer)
+        }
     }
 
     func stop() {
