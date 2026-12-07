@@ -118,6 +118,9 @@ struct MenuBarView: View {
 
     private var statusLine: String {
         if let error = state.lastError { return "⚠️ \(error)" }
+        // Capture is running but the engines are still loading; say so instead
+        // of showing a plain "Recording" line over an empty transcript.
+        if state.status == .recording { return state.recordingStatusText }
         return state.statusMessage
     }
 }

@@ -16,6 +16,9 @@ final class AppState: ObservableObject {
 
     @Published var status: Status = .idle
     @Published var isPaused = false
+    /// Capture is live but the speech engines are still being prepared, so the
+    /// transcript is not filling in yet. Shown while the status is `.recording`.
+    @Published var isPreparingTranscription = false
     @Published var statusMessage: String = ""
     @Published var lastError: String?
     @Published var segments: [TranscriptSegment] = []
@@ -101,6 +104,15 @@ final class AppState: ObservableObject {
             elapsed -= Date().timeIntervalSince(pauseBegan)
         }
         return max(0, elapsed)
+    }
+
+    /// Status text for the menu bar and transcript window while recording, so
+    /// the capture is not mistaken for a stalled transcript.
+    var recordingStatusText: String {
+        if isPreparingTranscription {
+            return L10n.t("Recording — preparing transcription…", "녹음 중 — 음성 인식 준비 중…")
+        }
+        return statusMessage
     }
 
     var summaryProvider: SummaryProvider {
@@ -307,6 +319,7 @@ final class AppState: ObservableObject {
             }
 
             status = .recording
+            isPreparingTranscription = micEngine == nil
             statusMessage = L10n.t("Recording “\(meetingTitle)”", "“\(meetingTitle)” 녹음 중")
             startAutosave()
         } catch {
@@ -343,6 +356,7 @@ final class AppState: ObservableObject {
             ]
             micFeed?.attach(micEngine)
             systemFeed?.attach(systemEngine)
+            isPreparingTranscription = false
             if !isPaused {
                 statusMessage = L10n.t("Recording “\(meetingTitle)”", "“\(meetingTitle)” 녹음 중")
             }
@@ -420,6 +434,7 @@ final class AppState: ObservableObject {
     }
 
     private func teardownCapture() async {
+        isPreparingTranscription = false
         autosaveTask?.cancel()
         autosaveTask = nil
         // An engine still being prepared for this recording must not attach.

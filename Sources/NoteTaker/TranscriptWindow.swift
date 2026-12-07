@@ -69,6 +69,7 @@ struct TranscriptWindow: View {
 
     private var subtitle: String {
         if let error = state.lastError { return error }
+        if state.status == .recording { return state.recordingStatusText }
         return state.statusMessage
     }
 
@@ -205,6 +206,22 @@ struct TranscriptWindow: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .glassEffect()
+
+                    // Recording has begun but the transcript is still waiting
+                    // for the speech engines; without this the window looks
+                    // like it is failing to transcribe.
+                    if state.isPreparingTranscription {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(L10n.t("Preparing transcription…", "음성 인식 준비 중…"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .glassEffect()
+                    }
 
                     HStack(spacing: 8) {
                         Image(systemName: "star")
