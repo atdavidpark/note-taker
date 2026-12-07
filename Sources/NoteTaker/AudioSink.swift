@@ -62,16 +62,6 @@ final class AudioSink {
         self.url = url
     }
 
-    /// Called from the capture audio thread — copies and returns immediately.
-    /// Use this for buffers the caller still owns (a tap callback's buffer is
-    /// only valid until the callback returns).
-    func write(_ buffer: AVAudioPCMBuffer) {
-        guard let copy = buffer.deepCopy() else { return }
-        queue.async { [weak self] in
-            self?.encode(copy)
-        }
-    }
-
     /// Called from the capture audio thread with a buffer the caller allocated
     /// and will not touch again, so it is encoded without a second copy. The
     /// buffer goes back to `recycle` once its audio is in the file, which lets
@@ -80,6 +70,18 @@ final class AudioSink {
         queue.async { [weak self] in
             self?.encode(buffer)
             recycle(buffer)
+        }
+    }
+
+    /// Called from the capture audio thread with a private copy the caller made
+    /// for this purpose and will not mutate. A tap's own buffer only lives until
+    /// its callback returns, so the copy is made at the call site and shared by
+    /// everything that outlives the callback: the sink, and any analyser that
+    /// consumes the same bytes. There is therefore no single owner to recycle it
+    /// to — the last holder releases it.
+    func writeShared(_ buffer: AVAudioPCMBuffer) {
+        queue.async { [weak self] in
+            self?.encode(buffer)
         }
     }
 

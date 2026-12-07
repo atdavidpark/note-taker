@@ -60,6 +60,14 @@ final class TranscriptionEngine {
         inputContinuation.yield(AnalyzerInput(buffer: input))
     }
 
+    /// Variant for a buffer the caller allocated and will never mutate, which
+    /// may also be shared with another consumer. It is fed as-is when it is
+    /// already in the analyser's format; no copy is made for it.
+    func ingestOwned(_ buffer: AVAudioPCMBuffer) {
+        guard let converted = convert(buffer) else { return }
+        inputContinuation.yield(AnalyzerInput(buffer: converted))
+    }
+
     func finish() async {
         inputContinuation.finish()
         try? await analyzer.finalizeAndFinishThroughEndOfInput()

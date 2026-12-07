@@ -244,8 +244,15 @@ final class AppState: ObservableObject {
             let mic = MicRecorder()
             try mic.start { buffer in
                 guard !gate.isPaused else { return }
-                micSink?.write(buffer)
-                micEngine.ingest(buffer)
+                // The tap's buffer dies when this callback returns, and both the
+                // sink and the recogniser outlive it, so it is copied once here
+                // and that one copy is shared by both instead of each taking
+                // its own.
+                guard let owned = buffer.deepCopy() else { return }
+                if let sink = micSink {
+                    sink.writeShared(owned)
+                }
+                micEngine.ingestOwned(owned)
             }
             micRecorder = mic
 
