@@ -1,7 +1,15 @@
 # SwiftPM build output
 .build/
+.build-native/
 
 # Assembled app bundle (Scripts/make-app.sh)
 build/
+
+# Generated code graph
+graphify-out/
+
+# Local tool state
+.claude/settings.local.json
+.freebuff/
 
 .DS_Store
