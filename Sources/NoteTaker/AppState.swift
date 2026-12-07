@@ -61,6 +61,12 @@ final class AppState: ObservableObject {
     private var captureActivity: [SpeakerSource: CaptureActivity] = [:]
     private var sweptSources: Set<SpeakerSource> = []
 
+    /// The menu bar lists recent meetings, and it re-renders on every transcript
+    /// update — several times a second — so the directory scan is cached briefly
+    /// instead of hitting the file system each time.
+    private var recentMeetingCache: [URL] = []
+    private var recentMeetingCachedAt = Date.distantPast
+
     /// How long a track may stay quiet before a 00:00 stamp is treated as a guess
     /// made over the silence that preceded the speech.
     private static let leadingSilenceLimit: TimeInterval = 4
@@ -246,7 +252,8 @@ final class AppState: ObservableObject {
             let system = SystemAudioRecorder()
             try system.start { buffer in
                 guard !gate.isPaused else { return }
-                systemSink?.write(buffer)
+                // The recorder hands over a private copy it never touches again.
+                systemSink?.writeOwned(buffer)
                 systemEngine.ingest(buffer)
             }
             systemRecorder = system
@@ -290,6 +297,7 @@ final class AppState: ObservableObject {
         )
         do {
             let url = try store.save(meeting)
+            recentMeetingCachedAt = .distantPast
             lastSavedURL = url
             statusMessage = L10n.t("Saved: \(url.lastPathComponent)", "저장됨: \(url.lastPathComponent)")
         } catch {
@@ -519,6 +527,17 @@ final class AppState: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(transcriptMarkdown, forType: .string)
         statusMessage = L10n.t("Transcript copied to clipboard", "녹취록이 클립보드에 복사되었습니다")
+    }
+
+    /// Recent meetings for the menu bar, cached for a couple of seconds so a
+    /// stream of transcript updates does not re-scan the folder for each one.
+    func recentMeetingsForMenu() -> [URL] {
+        let now = Date()
+        if now.timeIntervalSince(recentMeetingCachedAt) > 2 {
+            recentMeetingCache = store.recentMeetings()
+            recentMeetingCachedAt = now
+        }
+        return recentMeetingCache
     }
 
     func openTranscriptWindow() {

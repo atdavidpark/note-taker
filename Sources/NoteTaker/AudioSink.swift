@@ -63,10 +63,20 @@ final class AudioSink {
     }
 
     /// Called from the capture audio thread — copies and returns immediately.
+    /// Use this for buffers the caller still owns (a tap callback's buffer is
+    /// only valid until the callback returns).
     func write(_ buffer: AVAudioPCMBuffer) {
         guard let copy = buffer.deepCopy() else { return }
         queue.async { [weak self] in
             self?.encode(copy)
+        }
+    }
+
+    /// Called from the capture audio thread with a buffer the caller allocated
+    /// and will not touch again, so it is encoded without a second copy.
+    func writeOwned(_ buffer: AVAudioPCMBuffer) {
+        queue.async { [weak self] in
+            self?.encode(buffer)
         }
     }
 
@@ -123,14 +133,19 @@ final class AudioSink {
     }
 
     /// Highest absolute sample in the buffer (-1…1), used only to spot the first
-    /// moment the track was not silent.
+    /// moment the track was not silent. Compares every fourth frame: the result
+    /// only has to cross a threshold, so scanning all of them is wasted work on
+    /// every silent buffer of a long recording.
     private func peak(of buffer: AVAudioPCMBuffer) -> Float {
         guard let channels = buffer.floatChannelData else { return 0 }
         var peak: Float = 0
+        let step = 4
         for channel in 0..<Int(buffer.format.channelCount) {
             let samples = channels[channel]
-            for frame in 0..<Int(buffer.frameLength) {
+            var frame = 0
+            while frame < Int(buffer.frameLength) {
                 peak = max(peak, abs(samples[frame]))
+                frame += step
             }
         }
         return peak

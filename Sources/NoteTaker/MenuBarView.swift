@@ -9,9 +9,9 @@ struct MenuBarView: View {
 
     var body: some View {
         // Scanned once per render — this used to rescan the directory for every
-        // menu that listed recents, and the menu body re-evaluates on each
-        // status change.
-        let recents = state.store.recentMeetings()
+        // menu that listed recents. The body re-evaluates on every transcript
+        // update, so AppState caches the scan for a couple of seconds.
+        let recents = state.recentMeetingsForMenu()
         if !statusLine.isEmpty {
             Text(statusLine)
         }
