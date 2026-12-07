@@ -198,31 +198,4 @@ extension AVAudioPCMBuffer {
         }
         return copy
     }
-
-    /// Scales the whole buffer down when its peak exceeds `ceiling`, so a track
-    /// cannot clip when loud speaker output overdrives its microphone. Buffers
-    /// already under the ceiling are left untouched, so nothing is scaled in
-    /// normal use. The gain is chosen per buffer rather than per sample: steady
-    /// loudness gives a constant gain, and the cost is one scan plus, only when
-    /// limiting is needed, one pass of multiplications.
-    func limitPeak(to ceiling: Float = 0.98) {
-        guard let channels = floatChannelData, frameLength > 0 else { return }
-        let channelCount = Int(format.channelCount)
-        let frameCount = Int(frameLength)
-        var peak: Float = 0
-        for channel in 0..<channelCount {
-            let samples = channels[channel]
-            for frame in 0..<frameCount {
-                peak = max(peak, abs(samples[frame]))
-            }
-        }
-        guard peak > ceiling else { return }
-        let gain = ceiling / peak
-        for channel in 0..<channelCount {
-            let samples = channels[channel]
-            for frame in 0..<frameCount {
-                samples[frame] *= gain
-            }
-        }
-    }
 }

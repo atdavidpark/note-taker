@@ -76,6 +76,13 @@ final class AppState: ObservableObject {
     private var hotKeysRegistered = false
     let reminders = ReminderCenter()
 
+    init() {
+        // Registered here, not from the menu bar label's `onAppear`, so ⌥⌘R works
+        // from the moment the app is up. The label appears only after the status
+        // item is created, and a press before that was simply lost.
+        registerHotKeys()
+    }
+
     /// Recording time excluding pauses — this matches the audio timeline the
     /// transcriber sees, so segment and key-moment timestamps stay aligned.
     var elapsedTime: TimeInterval {
@@ -242,6 +249,7 @@ final class AppState: ObservableObject {
             let systemSink = self.systemSink
 
             let mic = MicRecorder()
+            let micLimiter = PeakLimiter()
             try mic.start { buffer in
                 guard !gate.isPaused else { return }
                 // The tap's buffer dies when this callback returns, and both the
@@ -250,7 +258,7 @@ final class AppState: ObservableObject {
                 // its own. Limiting that copy in place keeps the microphone
                 // track from clipping when speaker output overdrives the input.
                 guard let owned = buffer.deepCopy() else { return }
-                owned.limitPeak()
+                micLimiter.apply(to: owned)
                 if let sink = micSink {
                     sink.writeShared(owned)
                 }
