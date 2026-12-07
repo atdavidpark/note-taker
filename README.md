@@ -41,6 +41,12 @@ entirely on-device, then saves clean Markdown notes with optional AI summaries.
 - **Modern UI** — Liquid Glass toolbar and controls, live chat-style transcript
   window, translucent material window.
 
+## Download
+
+Grab the latest build from **[Releases](https://github.com/atdavidpark/note-taker/releases/latest)**.
+The build is ad-hoc signed rather than notarized, so the first launch needs
+right-click → **Open** (or `xattr -dr com.apple.quarantine /Applications/NoteTaker.app`).
+
 ## Build & run
 
 ```sh
@@ -68,3 +74,7 @@ Requires Xcode 27 / macOS 26+.
 - `Sources/NoteTaker/SummaryService.swift` — Anthropic / OpenAI / Ollama providers
 - `Sources/NoteTaker/HotKeys.swift` — Carbon global hotkeys
 - `App/Info.plist`, `Scripts/make-app.sh` — bundle assembly
+
+## License
+
+MIT — see [LICENSE](LICENSE).
