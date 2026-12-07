@@ -41,6 +41,13 @@ entirely on-device, then saves clean Markdown notes with optional AI summaries.
 - **Modern UI** — Liquid Glass toolbar and controls, live chat-style transcript
   window, translucent material window.
 
+## Privacy
+
+Audio is transcribed on-device and recordings stay in `~/Documents/Meeting Notes`.
+Nothing is uploaded unless you explicitly click **Summarize**, and provider API
+keys are stored in your Keychain. The only permissions requested are microphone,
+system audio recording, speech recognition, and (optionally) calendar access.
+
 ## Download
 
 Grab the latest build from **[Releases](https://github.com/atdavidpark/note-taker/releases/latest)**.
