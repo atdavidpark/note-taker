@@ -392,6 +392,15 @@ final class AppState: ObservableObject {
             }
             if segment.time < 1 { segment.time = onset }
         }
+        // A recogniser's first segment is anchored to the start of its audio, so an
+        // utterance that only begins later can be reported twice: once against that
+        // 00:00 anchor and again at its real time. When the later report already
+        // says everything the anchored line says, they are the same utterance.
+        if segment.time >= 1,
+           let anchored = segments.firstIndex(where: { $0.source == segment.source && $0.time < 1 }),
+           Self.isRefinement(of: segments[anchored].text, by: segment.text) {
+            segments.remove(at: anchored)
+        }
         if let index = segments.lastIndex(where: { $0.source == segment.source }) {
             let previous = segments[index]
             let gap = segment.time - previous.time
