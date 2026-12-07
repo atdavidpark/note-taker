@@ -46,6 +46,15 @@ final class AppState: ObservableObject {
     private var micEngine: TranscriptionEngine?
     private var systemEngine: TranscriptionEngine?
     private var resultTasks: [Task<Void, Never>] = []
+    /// Engines are prepared while capture already runs; their audio comes
+    /// through these feeds until they exist.
+    private var micFeed: AudioFeed?
+    private var systemFeed: AudioFeed?
+    private var preparationTask: Task<Void, Never>?
+    /// Identifies the current recording, so an engine prepared for a recording
+    /// the user has since stopped is discarded instead of attached.
+    private var captureGeneration = 0
+    private var preparationError: Error?
     private var meetingTitle = "Meeting"
     private var meetingDate = Date()
     private var meetingDuration: TimeInterval = 0
@@ -201,16 +210,9 @@ final class AppState: ObservableObject {
                 throw NoteTakerError.microphoneAccessDenied
             }
 
-            statusMessage = L10n.t("Preparing on-device transcription…", "온디바이스 음성 인식 준비 중…")
-            guard let locale = await TranscriptionEngine.resolveLocale(preference: transcriptionLocale) else {
-                throw NoteTakerError.speechModelUnavailable
-            }
-            let micEngine = try await TranscriptionEngine(locale: locale) { [weak self] message in
-                Task { @MainActor in self?.statusMessage = message }
-            }
-            let systemEngine = try await TranscriptionEngine(locale: locale) { _ in }
-            self.micEngine = micEngine
-            self.systemEngine = systemEngine
+            captureGeneration += 1
+            let generation = captureGeneration
+            preparationError = nil
 
             segments = []
             captureActivity = [:]
@@ -223,11 +225,6 @@ final class AppState: ObservableObject {
             if useCalendarTitles, let calendarTitle = await CalendarTitles.currentEventTitle() {
                 meetingTitle = calendarTitle
             }
-
-            resultTasks = [
-                consumeResults(from: micEngine, source: .me),
-                consumeResults(from: systemEngine, source: .others),
-            ]
 
             statusMessage = L10n.t("Starting audio capture…", "오디오 캡처 시작 중…")
             pausedAccumulated = 0
@@ -248,8 +245,19 @@ final class AppState: ObservableObject {
             let micSink = self.micSink
             let systemSink = self.systemSink
 
+            // Capture starts before the speech engines are prepared. Opening the
+            // devices takes a few hundred milliseconds, and on a cold start the
+            // on-device model takes much longer; audio spoken meanwhile is queued
+            // in the feeds and handed over once an engine exists, instead of
+            // being lost while the model prepares.
+            recordingStart = Date()
+            preparationTask = Task { [weak self] in
+                await self?.prepareEngines(generation: generation)
+            }
+
             let mic = MicRecorder()
             let micLimiter = PeakLimiter()
+            let micFeed = AudioFeed(lent: false)
             try mic.start { buffer in
                 guard !gate.isPaused else { return }
                 // The tap's buffer dies when this callback returns, and both the
@@ -262,10 +270,16 @@ final class AppState: ObservableObject {
                 if let sink = micSink {
                     sink.writeShared(owned)
                 }
-                micEngine.ingestOwned(owned)
+                micFeed.send(owned)
             }
             micRecorder = mic
+            self.micFeed = micFeed
 
+            // The system tap is opened after the microphone: starting the tap's
+            // aggregate device while AVAudioEngine is bringing up the input made
+            // the input start several times slower (measured), which is longer
+            // than the tap itself takes.
+            let systemFeed = AudioFeed(lent: true)
             let system = SystemAudioRecorder()
             try system.start { buffer, recycle in
                 guard !gate.isPaused else {
@@ -274,8 +288,9 @@ final class AppState: ObservableObject {
                 }
                 // The recorder lends the buffer it just filled and takes it back
                 // once the track has encoded it, so it is filled again instead
-                // of a new one being allocated for every audio buffer.
-                systemEngine.ingest(buffer)
+                // of a new one being allocated for every audio buffer. The feed
+                // copies it only while it has to hold on to it.
+                systemFeed.send(buffer)
                 if let sink = systemSink {
                     sink.writeOwned(buffer, recycle: recycle)
                 } else {
@@ -283,17 +298,69 @@ final class AppState: ObservableObject {
                 }
             }
             systemRecorder = system
+            self.systemFeed = systemFeed
 
-            recordingStart = Date()
+            // A preparation failure that has already happened ends the recording
+            // here, before it is reported as running.
+            if let preparationError {
+                throw preparationError
+            }
+
             status = .recording
             statusMessage = L10n.t("Recording “\(meetingTitle)”", "“\(meetingTitle)” 녹음 중")
             startAutosave()
         } catch {
             await teardownCapture()
+            // Capture never fully started, so there is no elapsed time to show.
+            recordingStart = nil
             status = .idle
             statusMessage = ""
             lastError = error.localizedDescription
         }
+    }
+
+    /// Creates the two transcription engines and hands them the audio captured
+    /// while they were being prepared. Runs after capture has started, so the
+    /// meeting is recorded even when the model needs time to load.
+    private func prepareEngines(generation: Int) async {
+        do {
+            statusMessage = L10n.t("Preparing on-device transcription…", "온디바이스 음성 인식 준비 중…")
+            guard let locale = await TranscriptionEngine.resolveLocale(preference: transcriptionLocale) else {
+                throw NoteTakerError.speechModelUnavailable
+            }
+            let micEngine = try await TranscriptionEngine(locale: locale) { [weak self] message in
+                Task { @MainActor in self?.statusMessage = message }
+            }
+            guard isCapturing(generation) else { return }
+            let systemEngine = try await TranscriptionEngine(locale: locale) { _ in }
+            guard isCapturing(generation), !Task.isCancelled else { return }
+
+            self.micEngine = micEngine
+            self.systemEngine = systemEngine
+            resultTasks = [
+                consumeResults(from: micEngine, source: .me),
+                consumeResults(from: systemEngine, source: .others),
+            ]
+            micFeed?.attach(micEngine)
+            systemFeed?.attach(systemEngine)
+            if !isPaused {
+                statusMessage = L10n.t("Recording “\(meetingTitle)”", "“\(meetingTitle)” 녹음 중")
+            }
+        } catch {
+            guard isCapturing(generation) else { return }
+            preparationError = error
+            // Capture is live but there is nothing to transcribe it with, so the
+            // recording is stopped rather than left running silently.
+            if status == .recording {
+                lastError = error.localizedDescription
+                stopRecording()
+            }
+        }
+    }
+
+    /// Whether a recording started under `generation` is still the current one.
+    private func isCapturing(_ generation: Int) -> Bool {
+        captureGeneration == generation && (status == .preparing || status == .recording)
     }
 
     func stopRecording() {
@@ -355,6 +422,10 @@ final class AppState: ObservableObject {
     private func teardownCapture() async {
         autosaveTask?.cancel()
         autosaveTask = nil
+        // An engine still being prepared for this recording must not attach.
+        captureGeneration += 1
+        preparationTask?.cancel()
+        preparationTask = nil
         micRecorder?.stop()
         micRecorder = nil
         systemRecorder?.stop()
@@ -371,6 +442,8 @@ final class AppState: ObservableObject {
         }
         micSink = nil
         systemSink = nil
+        micFeed = nil
+        systemFeed = nil
         if let micEngine { await micEngine.finish() }
         if let systemEngine { await systemEngine.finish() }
         // Give in-flight final results a moment to land before the tasks end.
