@@ -247,8 +247,10 @@ final class AppState: ObservableObject {
                 // The tap's buffer dies when this callback returns, and both the
                 // sink and the recogniser outlive it, so it is copied once here
                 // and that one copy is shared by both instead of each taking
-                // its own.
+                // its own. Limiting that copy in place keeps the microphone
+                // track from clipping when speaker output overdrives the input.
                 guard let owned = buffer.deepCopy() else { return }
+                owned.limitPeak()
                 if let sink = micSink {
                     sink.writeShared(owned)
                 }
